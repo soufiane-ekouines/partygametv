@@ -1,0 +1,148 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'soufianeekouines@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation Helpers
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.role == 'admin'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLicenseSummary(data) {
+      return data.keys().hasAll([
+          'id', 'code', 'licenseType', 'status', 'maxInstallations',
+          'usedInstallations', 'isDemo', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'code', 'licenseType', 'status', 'maxInstallations',
+          'usedInstallations', 'isDemo', 'customerLabel', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.code is string && data.code.size() >= 8 && data.code.size() <= 48 && data.code.matches('^[A-Z0-9\\-]+$')
+        && data.licenseType in ['Personal', 'Family', 'Lifetime']
+        && data.status in ['active', 'revoked', 'expired']
+        && data.maxInstallations is int && data.maxInstallations >= 1 && data.maxInstallations <= 100
+        && data.usedInstallations is int && data.usedInstallations >= 0 && data.usedInstallations <= 100
+        && data.isDemo is bool
+        && (!('customerLabel' in data) || (data.customerLabel is string && data.customerLabel.size() <= 120))
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHostPreset(data) {
+      return data.keys().hasAll(['ownerUid', 'title', 'gameId', 'rounds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'title', 'gameId', 'rounds', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.gameId in ['trivia', 'who_knows_who', 'would_you_rather', 'most_likely_to', 'charades', 'word_battle']
+        && data.rounds is int && data.rounds >= 1 && data.rounds <= 20
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Startup Connectivity Probe (Single Document Only)
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // Admin Identities
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(adminId)
+        && isAdmin()
+        && isValidAdminUser(incoming())
+        && incoming().uid == adminId
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(adminId) && isAdmin();
+    }
+
+    // License Snapshots (Admin Only)
+    match /licenses/{licenseId} {
+      allow get: if isValidId(licenseId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(licenseId)
+        && isAdmin()
+        && isValidLicenseSummary(incoming())
+        && incoming().id == licenseId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(licenseId)
+        && isAdmin()
+        && isValidLicenseSummary(incoming())
+        && (existing().status != 'revoked' || isAdmin())
+        && incoming().id == existing().id
+        && incoming().code == existing().code
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'maxInstallations', 'usedInstallations', 'customerLabel', 'updatedAt'
+        ]);
+      allow delete: if isValidId(licenseId) && isAdmin();
+    }
+
+    // Host Presets (Owner Scoped)
+    match /hostPresets/{presetId} {
+      allow get: if isValidId(presetId) && isVerifiedUser() && existing().ownerUid == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(presetId)
+        && isVerifiedUser()
+        && isValidHostPreset(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(presetId)
+        && isVerifiedUser()
+        && existing().ownerUid == request.auth.uid
+        && isValidHostPreset(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'gameId', 'rounds', 'updatedAt'
+        ]);
+      allow delete: if isValidId(presetId) && isVerifiedUser() && existing().ownerUid == request.auth.uid;
+    }
+  }
+}

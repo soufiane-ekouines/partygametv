@@ -1,0 +1,6 @@
+{
+  "name": "PartyPlay",
+  "description": "Turn Your Living Room Into Game Night! Multiplayer Smart TV and smartphone party game console featuring six interactive games and secure license activation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
